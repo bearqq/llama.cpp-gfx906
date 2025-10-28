@@ -460,6 +460,15 @@ __device__ __forceinline__ __attribute__((always_inline)) T amd_reduce_max(T val
     return value;
 }
 
+#if defined(FP16_AVAILABLE)
+template <int logical_width>
+__device__ __forceinline__ half amd_reduce_sum_half(half value) {
+    float float_val = __half2float(value);
+    float_val = amd_reduce_sum<logical_width>(float_val);
+    return __float2half(float_val);
+}
+#endif // defined(FP16_AVAILABLE)
+
 template <int logical_width>
 __device__ __forceinline__ half amd_reduce_max_half(half value) {
     if constexpr (logical_width <= 32) {
@@ -508,24 +517,54 @@ static __device__ __forceinline__ float warp_reduce_sum(float x) {
 }
 
 template<int width = WARP_SIZE>
+static __device__ __forceinline__ half warp_reduce_sum(half x) {
+#ifdef FP16_AVAILABLE
+#ifdef GGML_USE_HIP
+    return amd_reduce_sum_half<width>(x);
+#else
+#pragma unroll
+    for (int offset = width/2; offset > 0; offset >>= 1) {
+        x = __hadd(x, __shfl_xor_sync(0xffffffff, x, offset, width));
+    }
+    return x;
+#endif // GGML_USE_HIP
+#else
+    NO_DEVICE_CODE;
+    return x;
+#endif // FP16_AVAILABLE
+}
+
+template<int width = WARP_SIZE>
 static __device__ __forceinline__ float2 warp_reduce_sum(float2 a) {
+#ifdef GGML_USE_HIP
+    a.x = amd_reduce_sum<width>(a.x);
+    a.y = amd_reduce_sum<width>(a.y);
+    return a;
+#else
 #pragma unroll
     for (int offset = width/2; offset > 0; offset >>= 1) {
         a.x += __shfl_xor_sync(0xffffffff, a.x, offset, width);
         a.y += __shfl_xor_sync(0xffffffff, a.y, offset, width);
     }
     return a;
+#endif // GGML_USE_HIP
 }
 
 template<int width = WARP_SIZE>
 static __device__ __forceinline__ half2 warp_reduce_sum(half2 a) {
 #ifdef FP16_AVAILABLE
+#ifdef GGML_USE_HIP
+    float2 tmp = __half22float2(a);
+    tmp.x = amd_reduce_sum<width>(tmp.x);
+    tmp.y = amd_reduce_sum<width>(tmp.y);
+    return __floats2half2_rn(tmp.x, tmp.y);
+#else
 #pragma unroll
     for (int offset = width/2; offset > 0; offset >>= 1) {
         a = __hadd2(a, __shfl_xor_sync(0xffffffff, a, offset, width));
     }
     return a;
-
+#endif // GGML_USE_HIP
 #else
     NO_DEVICE_CODE;
     return a;
